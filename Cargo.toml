@@ -1,0 +1,18 @@
+[package]
+name = "vrand"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+vexide-devices = "*"
+vex-sdk = "*"
+
+rand_core = { version = "0.10", default-features = false, optional = true }
+
+#[target.'cfg(target_os = "vexos")'.dependencies]
+
+[target.'cfg(not(target_os = "vexos"))'.dependencies]
+vex-sdk-mock = "*"
+
+[features]
+rand = ["dep:rand_core"]
