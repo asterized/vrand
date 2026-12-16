@@ -1,6 +1,6 @@
+//! Implementation of the Xoshiro128++ RNG
 #![no_std]
 #![feature(stdarch_arm_neon_intrinsics)]
-/// Implementation of the Xoshiro128++ PRNG
 
 mod rng;
 pub use rng::{Rng, FloatRng};
@@ -22,18 +22,28 @@ fn get_adi(port: &AdiPort) -> u32 {
     }
 }
 
-pub trait FeedRng<T> {
-    fn feed(&mut self, source: T);
+pub trait Feed<T, S>: RngFeed<S> {
+    /// Add a source of entropy into the RNG
+    fn _feed(&mut self, source: T) -> [S; 4];
+
+    fn feed(&mut self, source: T) {
+        let src = self._feed(source);
+        self.mix(src);
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct ScalarRng<'a> {
+pub trait RngFeed<S> {
+    fn mix(&mut self, input: [S; 4]);
+}
+
+#[derive(Debug)]
+pub struct ScalarRng<const N: usize> {
     state: [u32; 4],
-    ports: &'a [AdiPort]
+    ports: [AdiPort; N]
 }
 
-impl<'a> ScalarRng<'a> {
-    pub const fn new(ports: &'a [AdiPort]) -> ScalarRng<'a> {
+impl<const N: usize> ScalarRng<N> {
+    pub const fn new(ports: [AdiPort; N]) -> Self {
         ScalarRng { state: [0x000000, 0xdeadbeef, 0xd15ea5e, 0x676767], ports }
     }
 
@@ -49,7 +59,7 @@ impl<'a> ScalarRng<'a> {
         self.state[3] = self.state[3].rotate_left(11);
     }
 
-    fn feed_adi(&mut self) {
+    pub fn feed_adi(&mut self) {
         for (index, port) in self.ports.iter().enumerate() {
             self.state[index % 4] ^= get_adi(port);
         }
@@ -58,7 +68,7 @@ impl<'a> ScalarRng<'a> {
     }
 }
 
-impl<'a> Rng for ScalarRng<'a> {
+impl<const N: usize> Rng for ScalarRng<N> {
     fn next_u32(&mut self) -> u32 {
         self.step();
         (self.state[0].wrapping_add(self.state[3])).rotate_left(7) + self.state[0]
@@ -84,54 +94,59 @@ impl<'a> Rng for ScalarRng<'a> {
     }
 }
 
-impl FeedRng<u32> for ScalarRng<'_> {
-    fn feed(&mut self, source: u32) {
-        self.state[0] ^= source;
-        self.step();
+impl<const N: usize> RngFeed<u32> for ScalarRng<N> {
+    fn mix(&mut self, input: [u32; 4]) {
+        for (i, j) in self.state.iter_mut().zip(input.iter()) {
+            *i ^= *j;
+        }
+        self.step()
     }
 }
 
-impl FeedRng<f32> for ScalarRng<'_> {
-    fn feed(&mut self, source: f32) {
-        self.feed(source.to_bits())
+impl<const N: usize> Feed<u32, u32> for ScalarRng<N> {
+    fn _feed(&mut self, source: u32) -> [u32; 4] {
+        [source, 0, 0, 0]
     }
 }
 
-impl FeedRng<u64> for ScalarRng<'_> {
-    fn feed(&mut self, source: u64) {
-        self.state[0] ^= (source >> 32) as u32;
-        self.state[2] ^= (source & (u32::MAX as u64)) as u32;
-        self.step();
+impl<const N: usize> Feed<f32, u32> for ScalarRng<N> {
+    fn _feed(&mut self, source: f32) -> [u32; 4] {
+        self._feed(source.to_bits())
     }
 }
 
-impl FeedRng<f64> for ScalarRng<'_> {
-    fn feed(&mut self, source: f64) {
-        self.feed(source.to_bits())
+impl<const N: usize> Feed<u64, u32> for ScalarRng<N> {
+    fn _feed(&mut self, source: u64) -> [u32; 4] {
+        [(source >> 32) as u32, (source & (u32::MAX as u64)) as u32, 0, 0]
     }
 }
 
-impl FeedRng<&[u8]> for ScalarRng<'_> {
-    fn feed(&mut self, source: &[u8]) {
+impl<const N: usize> Feed<f64, u32> for ScalarRng<N> {
+    fn _feed(&mut self, source: f64) -> [u32; 4] {
+        self._feed(source.to_bits())
+    }
+}
+
+impl<const N: usize> Feed<&[u8], u32> for ScalarRng<N> {
+    fn _feed(&mut self, source: &[u8]) -> [u32; 4] {
+        let mut output = [0u32; 4];
         for bytes in source.as_chunks::<4>().0 {
             let block = u32::from_le_bytes(*bytes);
-            self.state[(block & 0b11) as usize] ^= block;
+            output[(block & 0b11) as usize] ^= block;
         }
 
-        self.step();
+        output
     }
 }
 
-impl FeedRng<()> for ScalarRng<'_> {
-    fn feed(&mut self, _: ()) {
+impl<const N: usize> Feed<(), u32> for ScalarRng<N> {
+    fn _feed(&mut self, _: ()) -> [u32; 4] {
         unsafe {
-            self.feed(vexBatteryCapacityGet());
-            self.state[1] ^= vexBatteryCurrentGet() as u32;
-            self.state[3] ^= vexBatteryVoltageGet() as u32;
-            self.feed(vexSystemPowerupTimeGet());
+            [
+                vexBatteryCapacityGet().to_bits() as u32, vexBatteryCurrentGet() as u32,
+                vexBatteryVoltageGet() as u32, vexSystemPowerupTimeGet() as u32
+            ]
         }
-        self.step();
-        self.feed_adi();
     }
 }
 

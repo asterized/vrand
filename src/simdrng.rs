@@ -1,11 +1,12 @@
-/// 128-bit NEON implementation of the Xoshiro128++ pseudorandom number generator
+//! 128-bit NEON implementation of the Xoshiro128++ pseudorandom number generator
 use vex_sdk::{vexBatteryCapacityGet, vexBatteryCurrentGet, vexBatteryVoltageGet, vexSystemPowerupTimeGet};
 
 use vexide_devices::adi::AdiPort;
 
-use core::arch::arm::{uint32x4_t, vaddq_u32, veorq_u32, vld1q_u32, vmovq_n_u32, vorrq_u32, vsetq_lane_u32, vshlq_n_u32, vshrq_n_u32, vst1q_lane_u32};
+use core::arch::arm::{uint32x4_t, vsetq_lane_u32, vld1q_u32, vmovq_n_u32, vst1q_lane_u32};
+use core::arch::arm::{vaddq_u32, veorq_u32, vorrq_u32, vshlq_n_u32, vshrq_n_u32};
 
-use crate::{FeedRng, Rng, get_adi};
+use crate::{Feed, RngFeed, Rng, get_adi};
 use crate::chacha::permute;
 
 macro_rules! rotl {
@@ -28,7 +29,6 @@ pub struct SimdRng<const N: usize> {
     state: [uint32x4_t; 4],
     ports: [AdiPort; N],
     buffer: u128,
-    feed_buffer: u128
 }
 
 const IV: [u32; 16] = permute([
@@ -46,13 +46,14 @@ impl<const N: usize> SimdRng<N> {
                     vld1q_u32(IV.as_ptr()), vld1q_u32(IV[4..].as_ptr()),
                     vld1q_u32(IV[8..].as_ptr()), vld1q_u32(IV[12..].as_ptr()),
                 ],
-                buffer: 0, feed_buffer: 0,
+                buffer: 0,
                 ports
             };
             rng.step();
             rng.feed_adi();
             rng.jump::<3>();
-            rng.jump::<2>();
+            rng.jump::<1>();
+            rng.step();
 
             rng
         }
@@ -178,29 +179,33 @@ impl<const N: usize> Rng for SimdRng<N> {
     }
 }
 
+impl<const N: usize> RngFeed<uint32x4_t> for SimdRng<N> {
+    fn mix(&mut self, input: [uint32x4_t; 4]) {
+        for (i, j) in self.state.iter_mut().zip(input.iter()) {
+            *i = unsafe { veorq_u32(*i, *j) };
+        }
+
+        unsafe { self.step(); }
+    }
+}
+
 macro_rules! impl_feed {
     ($utype:ty, $ftype:ty, $itype:ty, $bit_length:literal) => {
-        impl<const N: usize> FeedRng<$utype> for SimdRng<N> {
-            fn feed(&mut self, source: $utype) {
-                if self.feed_buffer >> 8 != 0 {
-                    unsafe { self.state[1] = veorq_u32(self.state[1], load_u32x4(self.feed_buffer)); }
-                }
-
-                self.feed_buffer <<= $bit_length;
-                self.feed_buffer |= source as u128;
-                unsafe { self.step(); }
+        impl<const N: usize> Feed<$utype, uint32x4_t> for SimdRng<N> {
+            fn _feed(&mut self, source: $utype) -> [uint32x4_t; 4] {
+                self._feed(source as u128)
             }
         }
 
-        impl<const N: usize> FeedRng<$ftype> for SimdRng<N> {
-            fn feed(&mut self, source: $ftype) {
-                self.feed(source.to_bits());
+        impl<const N: usize> Feed<$ftype, uint32x4_t> for SimdRng<N> {
+            fn _feed(&mut self, source: $ftype) -> [uint32x4_t; 4] {
+                self._feed(source.to_bits())
             }
         }
 
-        impl<const N: usize> FeedRng<$itype> for SimdRng<N> {
-            fn feed(&mut self, source: $itype) {
-                self.feed(source as $utype);
+        impl<const N: usize> Feed<$itype, uint32x4_t> for SimdRng<N> {
+            fn _feed(&mut self, source: $itype) -> [uint32x4_t; 4] {
+                self._feed(source as $utype)
             }
         }
     };
@@ -209,35 +214,41 @@ macro_rules! impl_feed {
 impl_feed!(u32, f32, i32, 32);
 impl_feed!(u64, f64, i64, 64);
 
-impl<const N: usize> FeedRng<u8> for SimdRng<N> {
-    fn feed(&mut self, source: u8) {
-        if self.feed_buffer >> 8 != 0 {
-            unsafe { self.state[source as usize % 4] = veorq_u32(self.state[1], load_u32x4(self.feed_buffer)); }
-        }
-
-        self.feed_buffer <<= 8;
-        self.feed_buffer |= source as u128;
-        unsafe { self.step(); }
-    }
-}
-
-impl<const N: usize> FeedRng<&[u8]> for SimdRng<N> {
-    fn feed(&mut self, source: &[u8]) {
-        for byte in source {
-            self.feed(*byte);
-        }
-    }
-}
-
-impl<const N: usize> FeedRng<()> for SimdRng<N> {
-    fn feed(&mut self, _: ()) {
+impl<const N: usize> Feed<u128, uint32x4_t> for SimdRng<N> {
+    fn _feed(&mut self, source: u128) -> [uint32x4_t; 4] {
         unsafe {
-            self.feed(vexBatteryCapacityGet());
-            self.state[1] = veorq_u32(self.state[1], vmovq_n_u32(vexBatteryCurrentGet() as u32));
-            self.state[3] = veorq_u32(self.state[3], vmovq_n_u32(vexBatteryVoltageGet() as u32));
-            self.feed(vexSystemPowerupTimeGet());
-            self.step();
+            let vec = load_u32x4(source);
+            [vec.clone(), vmovq_n_u32(0u32), vmovq_n_u32(0u32), vmovq_n_u32(0u32)]
         }
-        self.feed_adi();
+    }
+}
+
+impl<const N: usize> Feed<u8, uint32x4_t> for SimdRng<N> {
+    fn _feed(&mut self, source: u8) -> [uint32x4_t; 4] {
+        self._feed(source as u128)
+    }
+}
+
+impl<const N: usize> Feed<&[u8], uint32x4_t> for SimdRng<N> {
+    fn _feed(&mut self, source: &[u8]) -> [uint32x4_t; 4] {
+        let mut result = 0u128;
+        for byte in source {
+            result = result.rotate_left(8);
+            result ^= *byte as u128;
+        }
+
+        self._feed(result)
+    }
+}
+
+impl<const N: usize> Feed<(), uint32x4_t> for SimdRng<N> {
+    fn _feed(&mut self, _: ()) -> [uint32x4_t; 4] {
+        unsafe {
+            let buf = ((vexBatteryCapacityGet().to_bits() as u128) << 96)
+                | ((vexBatteryCurrentGet() as u128) << 64)
+                | ((vexBatteryVoltageGet() as u128) << 32)
+                | (vexSystemPowerupTimeGet() as u128);
+            self._feed(buf)
+        }
     }
 }

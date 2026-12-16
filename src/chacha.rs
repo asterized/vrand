@@ -1,4 +1,4 @@
-/// Implementation of the ChaCha20 inner 512-bit block function, based on the RFC
+//! Implementation of the ChaCha20 inner 512-bit block function, based on the RFC
 
 const fn quarter_round(block: &mut [u32; 16], a: usize, b: usize, c: usize, d: usize) {
     block[a] = block[a].wrapping_add(block[b]);

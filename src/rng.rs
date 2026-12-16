@@ -19,19 +19,22 @@ pub trait Rng {
 }
 
 pub trait FloatRng: Rng {
-    /// Returns a random `f32` from [0, 1)
+    /// Returns a random `f32` in the interval [0, 1)
     fn rand_f32(&mut self) -> f32 {
         (self.next_u32() >> (32 - f32::MANTISSA_DIGITS)) as f32 * f32::EPSILON
     }
 
+    /// Returns a random `f64` in the interval [0, 1)
     fn rand_f64(&mut self) -> f64 {
         (self.next_u64() >> (64 - f64::MANTISSA_DIGITS)) as f64 * f64::EPSILON
     }
 
+    /// Returns a random `f32`
     fn next_f32(&mut self) -> f32 {
         f32::from_bits(self.next_u32())
     }
 
+    /// Returns a random `f64`
     fn next_f64(&mut self) -> f64 {
         f64::from_bits(self.next_u64())
     }
