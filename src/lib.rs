@@ -1,14 +1,9 @@
 #![no_std]
 #![feature(stdarch_arm_neon_intrinsics)]
-#![feature(unsafe_fields)]
+/// Implementation of the Xoshiro128++ PRNG
 
-#[cfg(feature = "rand")]
-pub(crate) use rand_core::Rng;
-
-#[cfg(not(feature = "rand"))]
 mod rng;
-#[cfg(not(feature = "rand"))]
-pub(crate) use rng::Rng;
+pub use rng::{Rng, FloatRng};
 
 use vex_sdk::battery::{vexBatteryCapacityGet, vexBatteryCurrentGet, vexBatteryVoltageGet};
 use vex_sdk::{vexDeviceAdiValueGet, vexDeviceGetByIndex, vexSystemPowerupTimeGet};
@@ -74,17 +69,16 @@ impl<'a> Rng for ScalarRng<'a> {
     }
 
     fn fill_bytes(&mut self, dst: &mut [u8]) {
-        let mut chunks = dst.chunks_exact_mut(4);
-        for chunk in &mut chunks {
+        let chunks = dst.as_chunks_mut::<4>();
+        for chunk in chunks.0 {
             chunk.copy_from_slice(
                 self.next_u32().to_le_bytes().as_ref()
             );
         }
 
-        let rem = chunks.into_remainder();
-        if !rem.is_empty() {
-            rem.copy_from_slice(
-                &self.next_u32().to_le_bytes().as_ref()[..rem.len()]
+        if !chunks.1.is_empty() {
+            chunks.1.copy_from_slice(
+                &self.next_u32().to_le_bytes().as_ref()[..chunks.1.len()]
             );
         }
     }
@@ -119,10 +113,11 @@ impl FeedRng<f64> for ScalarRng<'_> {
 
 impl FeedRng<&[u8]> for ScalarRng<'_> {
     fn feed(&mut self, source: &[u8]) {
-        for bytes in source.chunks_exact(4) {
-            let block = u32::from_le_bytes(bytes.try_into().unwrap());
+        for bytes in source.as_chunks::<4>().0 {
+            let block = u32::from_le_bytes(*bytes);
             self.state[(block & 0b11) as usize] ^= block;
         }
+
         self.step();
     }
 }
@@ -140,4 +135,4 @@ impl FeedRng<()> for ScalarRng<'_> {
     }
 }
 
-type SystemRng = simdrng::SimdRng;
+pub type SystemRng<const N: usize> = simdrng::SimdRng<N>;
